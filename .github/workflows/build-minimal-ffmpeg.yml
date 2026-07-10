@@ -77,9 +77,26 @@ jobs:
 
       # AMF (h264_amf) only needs its public C headers to compile against —
       # the actual encoder runtime comes from AMD's GPU driver at runtime, so
-      # this is a header-only clone, not a library build.
+      # this is a header-only clone, not a library build. ffmpeg's configure
+      # check for --enable-amf looks for a header under an "AMF/core/"
+      # directory (e.g. AMF/core/Version.h) — the repo has been reorganized
+      # before, and a first pass of this workflow hard-coded
+      # "amf/public/include" as the -I path and got "amf requested but not
+      # found", so this now *finds* wherever AMF/core actually landed instead
+      # of assuming, and fails loudly with the directory tree printed if it
+      # still can't locate it.
       - name: Clone AMF headers
-        run: git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "$GITHUB_WORKSPACE/AMF"
+        run: |
+          git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "$GITHUB_WORKSPACE/AMF"
+          amf_core_dir=$(find "$GITHUB_WORKSPACE/AMF" -type d -ipath "*/AMF/core" | head -1)
+          if [ -z "$amf_core_dir" ]; then
+            echo "::error::could not find an AMF/core directory under the cloned AMF repo — layout must have changed. Tree (3 levels):"
+            find "$GITHUB_WORKSPACE/AMF" -maxdepth 4 -type d
+            exit 1
+          fi
+          amf_include_dir=$(dirname "$amf_core_dir")
+          echo "found AMF headers include dir: $amf_include_dir"
+          echo "AMF_INCLUDE_DIR=$amf_include_dir" >> "$GITHUB_ENV"
 
       - name: Clone FFmpeg source
         run: git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
@@ -96,7 +113,7 @@ jobs:
             --enable-static --disable-shared \
             --enable-d3d11va --enable-dxva2 \
             --enable-ffnvcodec --enable-nvenc \
-            --enable-amf --extra-cflags="-I${GITHUB_WORKSPACE}/AMF/amf/public/include" \
+            --enable-amf --extra-cflags="-I${AMF_INCLUDE_DIR}" \
             --enable-libx264 \
             --enable-encoder=libx264,h264_nvenc,h264_amf \
             --enable-muxer=mp4,mov,segment,null \
