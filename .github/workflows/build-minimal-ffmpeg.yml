@@ -45,8 +45,10 @@ jobs:
       # MSYS2's mingw64 repo ships a prebuilt mingw-w64-x86_64-x264 package,
       # so x264 doesn't need to be cross-compiled from source separately —
       # that's most of the fragility other "minimal ffmpeg" build guides run
-      # into. nv-codec-headers (NVENC) is also just a headers package, no
-      # build step of its own.
+      # into. nv-codec-headers is NOT an MSYS2 package (confirmed by an
+      # earlier run of this workflow failing with "target not found") — it's
+      # installed from source a few steps down instead, which is fine since
+      # it's just headers + a pkg-config file, no actual compilation.
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
@@ -59,7 +61,19 @@ jobs:
             mingw-w64-x86_64-toolchain
             mingw-w64-x86_64-nasm
             mingw-w64-x86_64-x264
-            mingw-w64-x86_64-nv-codec-headers
+
+      # nv-codec-headers (NVENC) isn't packaged in MSYS2 — its own Makefile
+      # just copies headers into place and writes a ffnvcodec.pc, so
+      # `make install` is enough; nothing here actually gets compiled.
+      # PREFIX=/mingw64 matters: that's where pkg-config (and ffmpeg's
+      # configure, which shells out to it) looks inside this MINGW64
+      # environment — the Makefile's own default (/usr/local) would land
+      # outside pkg-config's search path and configure wouldn't find it.
+      - name: Install nv-codec-headers
+        run: |
+          git clone --depth 1 https://github.com/FFmpeg/nv-codec-headers.git
+          cd nv-codec-headers
+          make install PREFIX=/mingw64
 
       # AMF (h264_amf) only needs its public C headers to compile against —
       # the actual encoder runtime comes from AMD's GPU driver at runtime, so
