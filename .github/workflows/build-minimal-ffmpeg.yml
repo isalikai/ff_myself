@@ -16,6 +16,13 @@ name: build-minimal-ffmpeg
 #     completely empty -demuxers list and no way to use "-f lavfi" at all —
 #     avdevice must stay enabled, and the component flag is --enable-indev,
 #     not --enable-demuxer.
+#   decoder:  wrapped_avframe — the lavfi indev hands frames to the CLI
+#     wrapped in this pseudo-codec, and ffmpeg needs its decoder to unwrap
+#     them before any encoder can run. With --disable-everything and no
+#     decoders enabled, a build failed at runtime with "Decoding requested,
+#     but no decoder found for: wrapped_avframe" on every lavfi input —
+#     which is every recorder-helper capture (ddagrab rides the same
+#     "-f lavfi" path), not just the synthetic probe.
 #   protocol: file, pipe
 #
 # x264 ships from MSYS2 as a shared DLL only (no static .a available), so
@@ -126,6 +133,7 @@ jobs:
             --enable-ffnvcodec --enable-nvenc \
             --enable-libx264 \
             --enable-encoder=libx264,h264_nvenc \
+            --enable-decoder=wrapped_avframe \
             --enable-muxer=mp4,mov,segment,null \
             --enable-indev=lavfi \
             --enable-filter=ddagrab,hwdownload,format,fps,color,scale \
@@ -188,6 +196,7 @@ jobs:
           check "mp4 muxer"         bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "'
           check "segment muxer"     bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " segment "'
           check "lavfi indev"       bash -c './ffmpeg.exe -hide_banner -devices | grep -q "lavfi"'
+          check "wrapped_avframe decoder" bash -c './ffmpeg.exe -hide_banner -decoders | grep -q "wrapped_avframe"'
           check "ddagrab filter"    bash -c './ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"'
           check "scale filter"      bash -c './ffmpeg.exe -hide_banner -filters | grep -q "scale"'
           if [ "$fail" -eq 1 ]; then
