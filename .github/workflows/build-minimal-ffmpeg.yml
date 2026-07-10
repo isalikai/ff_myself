@@ -44,6 +44,11 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # Needed to create/update the release in the "Publish to GitHub Release"
+    # step below — some orgs/repos default the auto-issued GITHUB_TOKEN to
+    # read-only, which would otherwise make that step fail with a 403.
+    permissions:
+      contents: write
     defaults:
       run:
         shell: msys2 {0}
@@ -157,3 +162,27 @@ jobs:
           name: ffmpeg-minimal-win64
           path: ffmpeg-src/ffmpeg.exe
           if-no-files-found: error
+
+      # The artifact above expires (GitHub's default retention is 90 days)
+      # and needs whoever wants it to have Actions access to this run's
+      # page — a Release asset instead sits at one stable URL indefinitely.
+      # Using a fixed tag_name (not one derived from the run number) means
+      # every successful run updates the *same* release/asset in place
+      # instead of piling up a new release per run — there's only ever one
+      # "current" minimal ffmpeg.exe to go find, matching how this workflow
+      # is meant to be used (rerun after a config change, grab the latest).
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ffmpeg-minimal-win64
+          name: 'ffmpeg.exe (minimal build, recorder-helper)'
+          body: |
+            Auto-built by `.github/workflows/build-minimal-ffmpeg.yml`.
+            Trimmed ffmpeg.exe for `client/recorder-helper` — only libx264 +
+            h264_nvenc, ddagrab/hwdownload/format/fps/scale filters, mp4/segment
+            muxing. No h264_qsv or h264_amf yet (see the workflow file's header
+            comment). Replaces this release's asset each time the workflow runs.
+
+            - ffmpeg ref: `${{ inputs.ffmpeg_ref }}`
+            - built from commit: ${{ github.sha }}
+          files: ffmpeg-src/ffmpeg.exe
