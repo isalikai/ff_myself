@@ -157,17 +157,38 @@ jobs:
       # inside the MSYS2 shell with /mingw64/bin on PATH, so it does NOT
       # catch the "missing DLL once copied out standalone" failure — that's
       # what the dist-folder smoke test a few steps down is for.
+      # Deliberately does NOT use `set -e` + bare `grep -q` per line the way
+      # an earlier version of this step did — that stops at the *first*
+      # missing component and grep -q prints nothing, so a failure here only
+      # ever said "exit code 1" with no way to tell which of the 7 checks it
+      # was. This runs every check regardless of earlier ones, echoes a
+      # OK/MISSING line for each, and only fails the step at the very end —
+      # one job's log now shows the complete picture instead of needing a
+      # guess-and-rerun cycle just to find out which check broke.
       - name: Verify required components are present
         working-directory: ${{ github.workspace }}/ffmpeg-src
         run: |
-          set -e
-          ./ffmpeg.exe -hide_banner -encoders | grep -q "libx264"
-          ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"
-          ./ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "
-          ./ffmpeg.exe -hide_banner -muxers | grep -q " segment "
-          ./ffmpeg.exe -hide_banner -demuxers | grep -q "lavfi"
-          ./ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"
-          ./ffmpeg.exe -hide_banner -filters | grep -q "scale"
+          fail=0
+          check() {
+            desc="$1"; shift
+            if "$@" >/dev/null; then
+              echo "OK:      $desc"
+            else
+              echo "MISSING: $desc"
+              fail=1
+            fi
+          }
+          check "libx264 encoder"   bash -c './ffmpeg.exe -hide_banner -encoders | grep -q "libx264"'
+          check "h264_nvenc encoder" bash -c './ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"'
+          check "mp4 muxer"         bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "'
+          check "segment muxer"     bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " segment "'
+          check "lavfi demuxer"     bash -c './ffmpeg.exe -hide_banner -demuxers | grep -q "lavfi"'
+          check "ddagrab filter"    bash -c './ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"'
+          check "scale filter"      bash -c './ffmpeg.exe -hide_banner -filters | grep -q "scale"'
+          if [ "$fail" -eq 1 ]; then
+            echo "one or more required components missing — see MISSING lines above"
+            exit 1
+          fi
           echo "all required components present"
 
       # This list-based check above passed on a build where -demuxers came
