@@ -7,19 +7,27 @@ name: build-minimal-ffmpeg
 # command line (client/recorder-helper/capture.go) plus the tiny probe in
 # chooseEncoder (client/recorder-helper/encoder.go):
 #   filters:  ddagrab, hwdownload, format, fps, color (probe only), scale
-#   encoders: libx264, h264_nvenc, h264_amf
+#   encoders: libx264, h264_nvenc
 #   muxers:   mp4, mov, segment, null (probe only)
 #   demuxer:  lavfi
 #   protocol: file, pipe
 #
-# h264_qsv (Intel Quick Sync) is deliberately left out of this first pass —
-# it needs oneVPL (libvpl) cross-built too, and MSYS2's package for it is
-# less battle-tested than x264's. Dropping it is safe either way:
-# chooseEncoder just skips a candidate it can't find and falls through to
-# the next one, so an Intel-iGPU-only machine lands on libx264 (software)
-# instead of h264_qsv (hardware) — more CPU load, not a correctness issue.
-# Add it back once this pipeline is proven, by installing an MSYS2 libvpl
-# package (if one exists) and adding h264_qsv to --enable-encoder below.
+# h264_qsv (Intel Quick Sync) and h264_amf (AMD) are deliberately left out of
+# this pass. Neither is a correctness problem: chooseEncoder just skips a
+# candidate it can't find and falls through to the next one, so an
+# Intel-iGPU-only or AMD-GPU-only machine lands on libx264 (software) instead
+# of hardware encode — more CPU load, not a missing recording.
+#   - qsv needs oneVPL (libvpl) cross-built, with no vetted MSYS2 package.
+#   - amf needs the GPUOpen-LibrariesAndSDKs/AMF repo's public headers, but
+#     two attempts at guessing the right -I path for vanilla ffmpeg's
+#     --enable-amf check both failed (the AMF repo's headers live under
+#     amf/public/include/{core,components}, no "AMF/" wrapper directory the
+#     way ffmpeg's configure check seems to expect). That repo also ships
+#     its own pre-integrated ffmpeg-7.0/ffmpeg-8.0.1 forks under
+#     Thirdparty/ffmpeg/ffmpeg/ — which is probably the actually-supported
+#     way AMD expects people to build ffmpeg+AMF, rather than vanilla
+#     ffmpeg.org + raw headers. Worth revisiting via that fork specifically
+#     if AMD hardware support turns out to matter in practice.
 #
 # Run manually from the Actions tab (workflow_dispatch) — it doesn't fire on
 # every push since a from-source ffmpeg build takes a while and there's no
@@ -75,29 +83,6 @@ jobs:
           cd nv-codec-headers
           make install PREFIX=/mingw64
 
-      # AMF (h264_amf) only needs its public C headers to compile against —
-      # the actual encoder runtime comes from AMD's GPU driver at runtime, so
-      # this is a header-only clone, not a library build. ffmpeg's configure
-      # check for --enable-amf looks for a header under an "AMF/core/"
-      # directory (e.g. AMF/core/Version.h) — the repo has been reorganized
-      # before, and a first pass of this workflow hard-coded
-      # "amf/public/include" as the -I path and got "amf requested but not
-      # found", so this now *finds* wherever AMF/core actually landed instead
-      # of assuming, and fails loudly with the directory tree printed if it
-      # still can't locate it.
-      - name: Clone AMF headers
-        run: |
-          git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "$GITHUB_WORKSPACE/AMF"
-          amf_core_dir=$(find "$GITHUB_WORKSPACE/AMF" -type d -ipath "*/AMF/core" | head -1)
-          if [ -z "$amf_core_dir" ]; then
-            echo "::error::could not find an AMF/core directory under the cloned AMF repo — layout must have changed. Tree (3 levels):"
-            find "$GITHUB_WORKSPACE/AMF" -maxdepth 4 -type d
-            exit 1
-          fi
-          amf_include_dir=$(dirname "$amf_core_dir")
-          echo "found AMF headers include dir: $amf_include_dir"
-          echo "AMF_INCLUDE_DIR=$amf_include_dir" >> "$GITHUB_ENV"
-
       - name: Clone FFmpeg source
         run: git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
 
@@ -113,9 +98,8 @@ jobs:
             --enable-static --disable-shared \
             --enable-d3d11va --enable-dxva2 \
             --enable-ffnvcodec --enable-nvenc \
-            --enable-amf --extra-cflags="-I${AMF_INCLUDE_DIR}" \
             --enable-libx264 \
-            --enable-encoder=libx264,h264_nvenc,h264_amf \
+            --enable-encoder=libx264,h264_nvenc \
             --enable-muxer=mp4,mov,segment,null \
             --enable-demuxer=lavfi \
             --enable-filter=ddagrab,hwdownload,format,fps,color,scale \
@@ -143,7 +127,6 @@ jobs:
           set -e
           ./ffmpeg.exe -hide_banner -encoders | grep -q "libx264"
           ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"
-          ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_amf"
           ./ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "
           ./ffmpeg.exe -hide_banner -muxers | grep -q " segment "
           ./ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"
