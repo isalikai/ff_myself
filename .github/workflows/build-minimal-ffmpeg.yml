@@ -116,6 +116,7 @@ jobs:
             --enable-small \
             --enable-gpl \
             --enable-static --disable-shared \
+            --enable-avfilter \
             --enable-d3d11va --enable-dxva2 \
             --enable-ffnvcodec --enable-nvenc \
             --enable-libx264 \
@@ -164,9 +165,26 @@ jobs:
           ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"
           ./ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "
           ./ffmpeg.exe -hide_banner -muxers | grep -q " segment "
+          ./ffmpeg.exe -hide_banner -demuxers | grep -q "lavfi"
           ./ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"
           ./ffmpeg.exe -hide_banner -filters | grep -q "scale"
           echo "all required components present"
+
+      # This list-based check above passed on a build where -demuxers came
+      # back completely empty except this test never actually ran anything
+      # through the demuxer — it only grepped component *listings*. This is
+      # the thing that actually exercises lavfi end to end: real color source
+      # -> real libx264 encode -> discard. No GPU needed (libx264 is
+      # software), so this must succeed regardless of what hardware the
+      # runner has. Catches the exact "-f lavfi: Unknown input format" break
+      # a build produced despite --enable-demuxer=lavfi being set, which the
+      # component-listing grep above didn't catch on its own.
+      - name: Functional smoke test — actually run a synthetic encode
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          ./ffmpeg.exe -y -hide_banner -loglevel warning \
+            -f lavfi -i "color=size=64x64:rate=2:duration=1" \
+            -c:v libx264 -preset ultrafast -f null -
 
       # x264 turned out to only be available as a shared DLL in MSYS2 (see
       # the header comment) — an earlier run's ffmpeg.exe, copied out alone,
@@ -202,17 +220,38 @@ jobs:
       # stock Windows system directories on PATH — i.e. exactly what a bare
       # competition machine that's never had MSYS2/mingw64 installed looks
       # like? This is what would have caught the libx264 DLL problem before
-      # it ever reached a download instead of after.
+      # it ever reached a download instead of after. Runs the same
+      # lavfi->libx264->null encode as the in-tree functional test above
+      # (not just -version), so a component that's missing/broken only once
+      # the DLLs are separated from the MSYS2 environment gets caught here
+      # too, not just at the "does it launch" level.
       - name: Smoke-test dist/ standalone (no MSYS2/mingw64 on PATH)
         run: |
           cd ffmpeg-src/dist
-          PATH="/c/Windows/System32:/c/Windows" ./ffmpeg.exe -version
+          export PATH="/c/Windows/System32:/c/Windows"
+          ./ffmpeg.exe -version
+          ./ffmpeg.exe -y -hide_banner -loglevel warning \
+            -f lavfi -i "color=size=64x64:rate=2:duration=1" \
+            -c:v libx264 -preset ultrafast -f null -
 
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-minimal-win64
           path: ffmpeg-src/dist/
           if-no-files-found: error
+
+      # Always grabbed (success or failure), not just on a configure error —
+      # a component can silently fail to enable (no ERROR line, build still
+      # succeeds) the way --enable-demuxer=lavfi once did, and the only way
+      # to see what configure actually decided about it after the fact is
+      # this file. Cheap to keep around given it's plain text.
+      - name: Upload config.log for reference
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-config-log
+          path: ffmpeg-src/ffbuild/config.log
+          if-no-files-found: ignore
 
       # The artifact above expires (GitHub's default retention is 90 days)
       # and needs whoever wants it to have Actions access to this run's
