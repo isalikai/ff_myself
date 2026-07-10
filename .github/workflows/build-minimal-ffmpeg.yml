@@ -9,7 +9,13 @@ name: build-minimal-ffmpeg
 #   filters:  ddagrab, hwdownload, format, fps, color (probe only), scale
 #   encoders: libx264, h264_nvenc
 #   muxers:   mp4, mov, segment, null (probe only)
-#   demuxer:  lavfi
+#   indev:    lavfi — this is what "-f lavfi" actually is: an avdevice input
+#     device (libavdevice/lavfi.c), not an avformat demuxer. An earlier pass
+#     of this workflow had --disable-avdevice and --enable-demuxer=lavfi,
+#     which built "successfully" but produced an ffmpeg.exe with an
+#     completely empty -demuxers list and no way to use "-f lavfi" at all —
+#     avdevice must stay enabled, and the component flag is --enable-indev,
+#     not --enable-demuxer.
 #   protocol: file, pipe
 #
 # x264 ships from MSYS2 as a shared DLL only (no static .a available), so
@@ -112,7 +118,6 @@ jobs:
           ./configure \
             --disable-everything \
             --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
-            --disable-avdevice \
             --enable-small \
             --enable-gpl \
             --enable-static --disable-shared \
@@ -122,7 +127,7 @@ jobs:
             --enable-libx264 \
             --enable-encoder=libx264,h264_nvenc \
             --enable-muxer=mp4,mov,segment,null \
-            --enable-demuxer=lavfi \
+            --enable-indev=lavfi \
             --enable-filter=ddagrab,hwdownload,format,fps,color,scale \
             --enable-protocol=file,pipe \
             --enable-parser=h264 \
@@ -182,7 +187,7 @@ jobs:
           check "h264_nvenc encoder" bash -c './ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"'
           check "mp4 muxer"         bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "'
           check "segment muxer"     bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " segment "'
-          check "lavfi demuxer"     bash -c './ffmpeg.exe -hide_banner -demuxers | grep -q "lavfi"'
+          check "lavfi indev"       bash -c './ffmpeg.exe -hide_banner -devices | grep -q "lavfi"'
           check "ddagrab filter"    bash -c './ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"'
           check "scale filter"      bash -c './ffmpeg.exe -hide_banner -filters | grep -q "scale"'
           if [ "$fail" -eq 1 ]; then
