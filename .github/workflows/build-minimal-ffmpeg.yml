@@ -1,0 +1,126 @@
+name: build-minimal-ffmpeg
+
+# Builds a trimmed, single-purpose ffmpeg.exe for recorder-helper, instead of
+# bundling gyan.dev's ~214MB "full_build" (every codec/muxer/protocol ffmpeg
+# has, statically linked — see client/third_party/ffmpeg/bin/ffmpeg.exe).
+# recorder-helper only ever needs what buildFFmpegArgs actually passes on the
+# command line (client/recorder-helper/capture.go) plus the tiny probe in
+# chooseEncoder (client/recorder-helper/encoder.go):
+#   filters:  ddagrab, hwdownload, format, fps, color (probe only), scale
+#   encoders: libx264, h264_nvenc, h264_amf
+#   muxers:   mp4, mov, segment, null (probe only)
+#   demuxer:  lavfi
+#   protocol: file, pipe
+#
+# h264_qsv (Intel Quick Sync) is deliberately left out of this first pass —
+# it needs oneVPL (libvpl) cross-built too, and MSYS2's package for it is
+# less battle-tested than x264's. Dropping it is safe either way:
+# chooseEncoder just skips a candidate it can't find and falls through to
+# the next one, so an Intel-iGPU-only machine lands on libx264 (software)
+# instead of h264_qsv (hardware) — more CPU load, not a correctness issue.
+# Add it back once this pipeline is proven, by installing an MSYS2 libvpl
+# package (if one exists) and adding h264_qsv to --enable-encoder below.
+#
+# Run manually from the Actions tab (workflow_dispatch) — it doesn't fire on
+# every push since a from-source ffmpeg build takes a while and there's no
+# reason to burn CI minutes on unrelated commits.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_ref:
+        description: 'FFmpeg git ref to build (branch or tag, e.g. release/7.1 or n7.1)'
+        required: false
+        default: 'release/7.1'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      # MSYS2's mingw64 repo ships a prebuilt mingw-w64-x86_64-x264 package,
+      # so x264 doesn't need to be cross-compiled from source separately —
+      # that's most of the fragility other "minimal ffmpeg" build guides run
+      # into. nv-codec-headers (NVENC) is also just a headers package, no
+      # build step of its own.
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            make
+            diffutils
+            pkg-config
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-x264
+            mingw-w64-x86_64-nv-codec-headers
+
+      # AMF (h264_amf) only needs its public C headers to compile against —
+      # the actual encoder runtime comes from AMD's GPU driver at runtime, so
+      # this is a header-only clone, not a library build.
+      - name: Clone AMF headers
+        run: git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git "$GITHUB_WORKSPACE/AMF"
+
+      - name: Clone FFmpeg source
+        run: git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
+
+      - name: Configure
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          ./configure \
+            --disable-everything \
+            --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
+            --disable-avdevice \
+            --enable-small \
+            --enable-gpl \
+            --enable-static --disable-shared \
+            --enable-d3d11va --enable-dxva2 \
+            --enable-ffnvcodec --enable-nvenc \
+            --enable-amf --extra-cflags="-I${GITHUB_WORKSPACE}/AMF/amf/public/include" \
+            --enable-libx264 \
+            --enable-encoder=libx264,h264_nvenc,h264_amf \
+            --enable-muxer=mp4,mov,segment,null \
+            --enable-demuxer=lavfi \
+            --enable-filter=ddagrab,hwdownload,format,fps,color,scale \
+            --enable-protocol=file,pipe \
+            --enable-parser=h264 \
+            --enable-bsf=h264_mp4toannexb
+
+      - name: Build
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: make -j$(nproc)
+
+      - name: Strip and report size
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          strip ffmpeg.exe
+          ls -la ffmpeg.exe
+
+      # Sanity checks so a broken build fails the workflow loudly instead of
+      # silently producing an ffmpeg.exe that's missing something
+      # recorder-helper needs — grep -q exits non-zero (failing the step,
+      # and the job) if a name isn't found in the listing.
+      - name: Verify required components are present
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          set -e
+          ./ffmpeg.exe -hide_banner -encoders | grep -q "libx264"
+          ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"
+          ./ffmpeg.exe -hide_banner -encoders | grep -q "h264_amf"
+          ./ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "
+          ./ffmpeg.exe -hide_banner -muxers | grep -q " segment "
+          ./ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"
+          ./ffmpeg.exe -hide_banner -filters | grep -q "scale"
+          echo "all required components present"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-minimal-win64
+          path: ffmpeg-src/ffmpeg.exe
+          if-no-files-found: error
