@@ -86,7 +86,11 @@ jobs:
       - name: Clone FFmpeg source
         run: git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
 
+      # id: configure lets the next step check this one's outcome, so the
+      # config.log dump only runs when configure itself is what failed —
+      # not on every unrelated failure later in the job.
       - name: Configure
+        id: configure
         working-directory: ${{ github.workspace }}/ffmpeg-src
         run: |
           ./configure \
@@ -96,6 +100,7 @@ jobs:
             --enable-small \
             --enable-gpl \
             --enable-static --disable-shared \
+            --pkg-config-flags="--static" \
             --enable-d3d11va --enable-dxva2 \
             --enable-ffnvcodec --enable-nvenc \
             --enable-libx264 \
@@ -106,6 +111,20 @@ jobs:
             --enable-protocol=file,pipe \
             --enable-parser=h264 \
             --enable-bsf=h264_mp4toannexb
+
+      # ffmpeg's own configure failure message says to check this file — it
+      # has the actual compiler/linker output behind a one-line "ERROR: ..."
+      # summary, which is exactly what took two guess-and-rerun round trips
+      # to work around for the amf header path. Surfacing it automatically
+      # here means the next failure (if any) shows its real cause in this
+      # job's log directly, instead of needing another back-and-forth just
+      # to see why.
+      - name: Show config.log if configure failed
+        if: failure() && steps.configure.outcome == 'failure'
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          echo "---- last 300 lines of ffbuild/config.log ----"
+          tail -n 300 ffbuild/config.log || echo "(no config.log found)"
 
       - name: Build
         working-directory: ${{ github.workspace }}/ffmpeg-src
