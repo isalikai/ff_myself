@@ -12,6 +12,17 @@ name: build-minimal-ffmpeg
 #   demuxer:  lavfi
 #   protocol: file, pipe
 #
+# x264 ships from MSYS2 as a shared DLL only (no static .a available), so
+# despite --enable-static below, the resulting ffmpeg.exe still dynamically
+# loads libx264-*.dll at runtime — confirmed by an earlier run's ffmpeg.exe
+# failing with "error while loading shared libraries: libx264-165.dll". This
+# workflow now packages that DLL alongside ffmpeg.exe rather than fighting to
+# force a static link recorder-helper doesn't strictly need: with one ffmpeg
+# process per monitor (see main.go), a shared DLL means Windows maps its code
+# pages once and shares them across every ffmpeg.exe instance on that
+# machine, instead of each process carrying its own private copy — a win,
+# not just a workaround, for exactly this multi-process-per-machine shape.
+#
 # h264_qsv (Intel Quick Sync) and h264_amf (AMD) are deliberately left out of
 # this pass. Neither is a correctness problem: chooseEncoder just skips a
 # candidate it can't find and falls through to the next one, so an
@@ -105,7 +116,6 @@ jobs:
             --enable-small \
             --enable-gpl \
             --enable-static --disable-shared \
-            --pkg-config-flags="--static" \
             --enable-d3d11va --enable-dxva2 \
             --enable-ffnvcodec --enable-nvenc \
             --enable-libx264 \
@@ -135,16 +145,17 @@ jobs:
         working-directory: ${{ github.workspace }}/ffmpeg-src
         run: make -j$(nproc)
 
-      - name: Strip and report size
+      - name: Strip
         working-directory: ${{ github.workspace }}/ffmpeg-src
-        run: |
-          strip ffmpeg.exe
-          ls -la ffmpeg.exe
+        run: strip ffmpeg.exe
 
       # Sanity checks so a broken build fails the workflow loudly instead of
       # silently producing an ffmpeg.exe that's missing something
       # recorder-helper needs — grep -q exits non-zero (failing the step,
-      # and the job) if a name isn't found in the listing.
+      # and the job) if a name isn't found in the listing. This still runs
+      # inside the MSYS2 shell with /mingw64/bin on PATH, so it does NOT
+      # catch the "missing DLL once copied out standalone" failure — that's
+      # what the dist-folder smoke test a few steps down is for.
       - name: Verify required components are present
         working-directory: ${{ github.workspace }}/ffmpeg-src
         run: |
@@ -157,10 +168,50 @@ jobs:
           ./ffmpeg.exe -hide_banner -filters | grep -q "scale"
           echo "all required components present"
 
+      # x264 turned out to only be available as a shared DLL in MSYS2 (see
+      # the header comment) — an earlier run's ffmpeg.exe, copied out alone,
+      # failed with "error while loading shared libraries: libx264-165.dll".
+      # Rather than hard-code that one filename (its API-version suffix can
+      # change whenever the MSYS2 package updates), this asks the built exe
+      # itself via `ldd` what it actually needs, and bundles every dependency
+      # that isn't a stock Windows system DLL (those are always present, no
+      # need to ship them) — so any *other* mingw64 runtime dependency we
+      # haven't hit yet (libwinpthread, libgcc, ...) gets caught the same way
+      # instead of surfacing one broken-download cycle at a time.
+      - name: Collect ffmpeg.exe + its non-system DLL dependencies into dist/
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          set -e
+          mkdir -p dist
+          cp ffmpeg.exe dist/
+          ldd ffmpeg.exe
+          ldd ffmpeg.exe | grep '=>' | awk '{print $3}' | while read -r dllpath; do
+            lower=$(echo "$dllpath" | tr 'A-Z' 'a-z')
+            case "$lower" in
+              /c/windows/*) continue ;;
+            esac
+            if [ -f "$dllpath" ]; then
+              echo "bundling: $dllpath"
+              cp -n "$dllpath" dist/
+            fi
+          done
+          echo "---- dist/ contents ----"
+          ls -la dist/
+
+      # The real test: does this run with ONLY dist/'s own files and the
+      # stock Windows system directories on PATH — i.e. exactly what a bare
+      # competition machine that's never had MSYS2/mingw64 installed looks
+      # like? This is what would have caught the libx264 DLL problem before
+      # it ever reached a download instead of after.
+      - name: Smoke-test dist/ standalone (no MSYS2/mingw64 on PATH)
+        run: |
+          cd ffmpeg-src/dist
+          PATH="/c/Windows/System32:/c/Windows" ./ffmpeg.exe -version
+
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-minimal-win64
-          path: ffmpeg-src/ffmpeg.exe
+          path: ffmpeg-src/dist/
           if-no-files-found: error
 
       # The artifact above expires (GitHub's default retention is 90 days)
@@ -181,8 +232,11 @@ jobs:
             Trimmed ffmpeg.exe for `client/recorder-helper` — only libx264 +
             h264_nvenc, ddagrab/hwdownload/format/fps/scale filters, mp4/segment
             muxing. No h264_qsv or h264_amf yet (see the workflow file's header
-            comment). Replaces this release's asset each time the workflow runs.
+            comment). **Download every file in this release, not just
+            ffmpeg.exe** — x264 is a shared DLL, bundled alongside it in the
+            same zip/asset list. Replaces this release's assets each time the
+            workflow runs.
 
             - ffmpeg ref: `${{ inputs.ffmpeg_ref }}`
             - built from commit: ${{ github.sha }}
-          files: ffmpeg-src/ffmpeg.exe
+          files: ffmpeg-src/dist/*
