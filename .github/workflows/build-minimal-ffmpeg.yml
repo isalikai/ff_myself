@@ -301,34 +301,73 @@ jobs:
       # job's normal MSYS2 PATH intact (confirmed: an earlier run of this
       # step failed with "grep: command not found" after copying that
       # restriction over unnecessarily).
+      # Deliberately runs with `set -x` and WITHOUT `set -e`: an earlier
+      # version of this step used bare `set -e` and no progress output, and
+      # when it failed it produced a completely empty log — exit code 1 with
+      # not one line of diagnostics, not even from ffmpeg — which was
+      # impossible to act on. Every stage below announces itself and reports
+      # its own exit code, so a failure here says which stage broke and why
+      # instead of just "exit 1".
       - name: Functional smoke test — fragmented-MP4 durability flags actually take effect
         run: |
-          set -e
-          cd ffmpeg-src/dist
+          set -x
+          cd ffmpeg-src/dist || { echo "FAIL: cannot cd to ffmpeg-src/dist"; exit 1; }
+          pwd
+          ls -la
           FRAG="movflags=+frag_keyframe+empty_moov+default_base_moof:frag_duration=1000000:flush_packets=1"
 
-          ./ffmpeg.exe -y -hide_banner -loglevel error \
+          echo "=== stage 1: encode WITH segment_format_options ==="
+          ./ffmpeg.exe -y -hide_banner -loglevel verbose \
             -f lavfi -i "color=size=64x64:rate=30" \
             -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
             -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
             -f segment -segment_time 20 -segment_format_options "$FRAG" \
             frag_%08d.mp4
+          rc=$?
+          echo "stage 1 ffmpeg exit code: $rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "FAIL: the fragmented encode itself failed — see the verbose ffmpeg output above"
+            exit 1
+          fi
 
-          ./ffmpeg.exe -y -hide_banner -loglevel error \
+          echo "=== stage 2: encode WITHOUT them (negative control) ==="
+          ./ffmpeg.exe -y -hide_banner -loglevel verbose \
             -f lavfi -i "color=size=64x64:rate=30" \
             -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
             -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
             -f segment -segment_time 20 \
             plain_%08d.mp4
+          rc=$?
+          echo "stage 2 ffmpeg exit code: $rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "FAIL: the plain control encode failed — see the verbose ffmpeg output above"
+            exit 1
+          fi
 
+          echo "=== stage 3: what did the encodes actually produce? ==="
+          ls -la *.mp4 || true
+          for f in frag_00000000.mp4 plain_00000000.mp4; do
+            if [ ! -s "$f" ]; then
+              echo "FAIL: expected $f to exist and be non-empty after a successful encode"
+              exit 1
+            fi
+          done
+
+          echo "=== stage 4: inspect box structure ==="
           # grep -o prints one match per output line regardless of where real
           # newline bytes fall in the binary, so `wc -l` on that is a correct
           # occurrence count — `grep -c` would instead count matching *lines*
-          # and silently undercount on binary data.
-          moov_offset=$(grep -aob 'moov' frag_00000000.mp4 | head -n1 | cut -d: -f1)
-          moof_count=$(grep -aob 'moof' frag_00000000.mp4 | wc -l)
-          plain_moof_count=$(grep -aob 'moof' plain_00000000.mp4 | wc -l)
+          # and silently undercount on binary data. `|| true` on each: grep
+          # exits 1 when a box is simply absent, which is a result to report,
+          # not a reason to abort with no explanation.
+          moov_offset=$(grep -aob 'moov' frag_00000000.mp4 | head -n1 | cut -d: -f1 || true)
+          moof_count=$(grep -aob 'moof' frag_00000000.mp4 | wc -l || true)
+          plain_moof_count=$(grep -aob 'moof' plain_00000000.mp4 | wc -l || true)
+          : "${moov_offset:=}"
+          : "${moof_count:=0}"
+          : "${plain_moof_count:=0}"
 
+          set +x
           echo "fragmented build: moov at byte offset '$moov_offset', moof count $moof_count"
           echo "plain build (negative control): moof count $plain_moof_count"
 
