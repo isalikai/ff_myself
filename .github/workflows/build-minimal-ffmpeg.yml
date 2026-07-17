@@ -292,11 +292,19 @@ jobs:
       # negative control — if it also passed these checks, the checks
       # wouldn't actually be distinguishing fragmented output from the
       # broken shape at all, and would be worth nothing.
+      #
+      # Unlike the standalone smoke test above, this step does NOT restrict
+      # PATH to bare Windows system dirs — that restriction exists there to
+      # prove ffmpeg.exe runs without MSYS2/mingw64 on PATH, which is
+      # already covered. This step instead needs grep/head/cut from MSYS2's
+      # own coreutils to inspect the encoded output, so it runs with the
+      # job's normal MSYS2 PATH intact (confirmed: an earlier run of this
+      # step failed with "grep: command not found" after copying that
+      # restriction over unnecessarily).
       - name: Functional smoke test — fragmented-MP4 durability flags actually take effect
         run: |
           set -e
           cd ffmpeg-src/dist
-          export PATH="/c/Windows/System32:/c/Windows"
           FRAG="movflags=+frag_keyframe+empty_moov+default_base_moof:frag_duration=1000000:flush_packets=1"
 
           ./ffmpeg.exe -y -hide_banner -loglevel error \
