@@ -269,6 +269,79 @@ jobs:
             -f lavfi -i "color=size=64x64:rate=2:duration=1" \
             -c:v libx264 -preset ultrafast -f null -
 
+      # client/recorder-helper/capture.go writes every segment with
+      # -segment_format_options "movflags=+frag_keyframe+empty_moov+
+      # default_base_moof:frag_duration=1000000:flush_packets=1" — that's
+      # what makes a hard-killed segment (Task Manager, a crash, a power
+      # loss) recoverable instead of permanently unplayable (moov atom not
+      # found). "mp4 muxer: OK" a few steps up only proves the muxer exists
+      # in this build; it says nothing about whether these specific
+      # movflags actually took effect. A build that silently ignored them —
+      # which looks completely identical to a normal encode right up until
+      # the first hard kill on a real exam machine — would only surface
+      # there, not here, without a check that actually inspects the output
+      # bytes the way this one does:
+      #   - the "moov" box must land near the front of the file (empty_moov
+      #     moves the header before any sample data, instead of ffmpeg's
+      #     normal end-of-file placement, which is exactly the placement
+      #     that survives a truncation)
+      #   - at least two "moof" fragment headers must be present (proves
+      #     the stream got cut into fragments via frag_duration, not left
+      #     as one atom that's only valid once the file closes)
+      # A plain encode with no segment_format_options is run alongside as a
+      # negative control — if it also passed these checks, the checks
+      # wouldn't actually be distinguishing fragmented output from the
+      # broken shape at all, and would be worth nothing.
+      - name: Functional smoke test — fragmented-MP4 durability flags actually take effect
+        run: |
+          set -e
+          cd ffmpeg-src/dist
+          export PATH="/c/Windows/System32:/c/Windows"
+          FRAG="movflags=+frag_keyframe+empty_moov+default_base_moof:frag_duration=1000000:flush_packets=1"
+
+          ./ffmpeg.exe -y -hide_banner -loglevel error \
+            -f lavfi -i "color=size=64x64:rate=30" \
+            -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
+            -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
+            -f segment -segment_time 20 -segment_format_options "$FRAG" \
+            frag_%08d.mp4
+
+          ./ffmpeg.exe -y -hide_banner -loglevel error \
+            -f lavfi -i "color=size=64x64:rate=30" \
+            -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
+            -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
+            -f segment -segment_time 20 \
+            plain_%08d.mp4
+
+          # grep -o prints one match per output line regardless of where real
+          # newline bytes fall in the binary, so `wc -l` on that is a correct
+          # occurrence count — `grep -c` would instead count matching *lines*
+          # and silently undercount on binary data.
+          moov_offset=$(grep -aob 'moov' frag_00000000.mp4 | head -n1 | cut -d: -f1)
+          moof_count=$(grep -aob 'moof' frag_00000000.mp4 | wc -l)
+          plain_moof_count=$(grep -aob 'moof' plain_00000000.mp4 | wc -l)
+
+          echo "fragmented build: moov at byte offset '$moov_offset', moof count $moof_count"
+          echo "plain build (negative control): moof count $plain_moof_count"
+
+          fail=0
+          if [ -z "$moov_offset" ] || [ "$moov_offset" -ge 2000 ]; then
+            echo "FAIL: moov did not land near the front of the fragmented output (empty_moov not in effect)"
+            fail=1
+          fi
+          if [ "$moof_count" -lt 2 ]; then
+            echo "FAIL: fewer than 2 moof fragments in the fragmented output (frag_duration not in effect)"
+            fail=1
+          fi
+          if [ "$plain_moof_count" -ge 2 ]; then
+            echo "FAIL: negative control (no segment_format_options) also produced moof fragments — this check isn't actually distinguishing fragmented output from the broken shape"
+            fail=1
+          fi
+          if [ "$fail" -eq 1 ]; then
+            exit 1
+          fi
+          echo "OK: fragmented-MP4 durability flags confirmed in effect, and distinguishable from a plain encode"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-minimal-win64
