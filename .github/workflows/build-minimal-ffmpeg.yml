@@ -9,13 +9,25 @@ name: build-minimal-ffmpeg
 #   filters:  ddagrab, hwdownload, format, fps, color (probe only), scale
 #   encoders: libx264, h264_nvenc
 #   muxers:   mp4, mov, segment, null (probe only)
-#   indev:    lavfi — this is what "-f lavfi" actually is: an avdevice input
-#     device (libavdevice/lavfi.c), not an avformat demuxer. An earlier pass
-#     of this workflow had --disable-avdevice and --enable-demuxer=lavfi,
-#     which built "successfully" but produced an ffmpeg.exe with an
-#     completely empty -demuxers list and no way to use "-f lavfi" at all —
-#     avdevice must stay enabled, and the component flag is --enable-indev,
-#     not --enable-demuxer.
+#   indev:    lavfi, gdigrab — lavfi is what "-f lavfi" actually is: an
+#     avdevice input device (libavdevice/lavfi.c), not an avformat demuxer.
+#     An earlier pass of this workflow had --disable-avdevice and
+#     --enable-demuxer=lavfi, which built "successfully" but produced an
+#     ffmpeg.exe with an completely empty -demuxers list and no way to use
+#     "-f lavfi" at all — avdevice must stay enabled, and the component flag
+#     is --enable-indev, not --enable-demuxer.
+#       gdigrab (GDI screen capture) is the whole-desktop fallback capture.go
+#     uses on any machine ddagrab can't run on — no GPU/D3D11 device, or more
+#     than one monitor (ddagrab has no whole-desktop mode) — see
+#     docs/现场测试问题修复方案.md §5. This build omitted it for a while
+#     (indev=lavfi only, gdigrab never enabled), which built and passed every
+#     check here — none of them ever invoked gdigrab — right up until a real
+#     multi-monitor machine hit it and ffmpeg refused every gdigrab-specific
+#     flag with "Unrecognized option 'framerate'. Error splitting the
+#     argument list: Option not found": the device itself wasn't compiled in,
+#     so none of its private options existed for ffmpeg to recognize. See the
+#     dedicated gdigrab smoke test below, added specifically so a future gap
+#     like this fails the build instead of shipping silently.
 #   decoder:  wrapped_avframe — the lavfi indev hands frames to the CLI
 #     wrapped in this pseudo-codec, and ffmpeg needs its decoder to unwrap
 #     them before any encoder can run. With --disable-everything and no
@@ -112,8 +124,21 @@ jobs:
           cd nv-codec-headers
           make install PREFIX=/mingw64
 
+      # The resolved commit gets captured here, not just the ref: ffmpeg_ref
+      # defaults to release/7.1, which is a *branch* — it moves. Shipping a
+      # GPL binary obliges us to be able to produce its *corresponding* source,
+      # meaning the exact revision this exe was built from, and "release/7.1"
+      # does not identify that. The SHA flows into dist/SOURCES.txt (which
+      # ships next to the binary) and into the Release body below.
       - name: Clone FFmpeg source
-        run: git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
+        id: ffsrc
+        run: |
+          set -e
+          git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://git.ffmpeg.org/ffmpeg.git "$GITHUB_WORKSPACE/ffmpeg-src"
+          cd "$GITHUB_WORKSPACE/ffmpeg-src"
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ffmpeg ref '${{ inputs.ffmpeg_ref }}' resolved to commit $sha"
 
       # id: configure lets the next step check this one's outcome, so the
       # config.log dump only runs when configure itself is what failed —
@@ -135,7 +160,7 @@ jobs:
             --enable-encoder=libx264,h264_nvenc \
             --enable-decoder=wrapped_avframe \
             --enable-muxer=mp4,mov,segment,null \
-            --enable-indev=lavfi \
+            --enable-indev=lavfi,gdigrab \
             --enable-filter=ddagrab,hwdownload,format,fps,color,scale \
             --enable-protocol=file,pipe \
             --enable-parser=h264 \
@@ -196,6 +221,7 @@ jobs:
           check "mp4 muxer"         bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "'
           check "segment muxer"     bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " segment "'
           check "lavfi indev"       bash -c './ffmpeg.exe -hide_banner -devices | grep -q "lavfi"'
+          check "gdigrab indev"     bash -c './ffmpeg.exe -hide_banner -devices | grep -q "gdigrab"'
           check "wrapped_avframe decoder" bash -c './ffmpeg.exe -hide_banner -decoders | grep -q "wrapped_avframe"'
           check "ddagrab filter"    bash -c './ffmpeg.exe -hide_banner -filters | grep -q "ddagrab"'
           check "scale filter"      bash -c './ffmpeg.exe -hide_banner -filters | grep -q "scale"'
@@ -220,6 +246,27 @@ jobs:
           ./ffmpeg.exe -y -hide_banner -loglevel warning \
             -f lavfi -i "color=size=64x64:rate=2:duration=1" \
             -c:v libx264 -preset ultrafast -f null -
+
+      # The component-listing "gdigrab indev: OK" check a few steps up only
+      # proves the device NAME is registered — it never actually invokes it,
+      # which is exactly how this build shipped without gdigrab compiled in
+      # at all for a while (see the header comment) without ever failing a
+      # check. This runs the real thing: the exact input clause
+      # buildFFmpegArgs emits for the gdigrab path (client/recorder-helper/
+      # capture.go) — -framerate/-offset_x/-offset_y/-video_size/-draw_mouse,
+      # in the same order — against the runner's actual desktop (GitHub's
+      # windows-latest runners have a real interactive session, unlike a
+      # true headless box), through the same format=yuv420p,fps filter chain
+      # and libx264 encode capture.go uses. A small, zero-offset region is
+      # deliberately used rather than anything sized off the runner's real
+      # screen — the point is proving ffmpeg accepts and runs a gdigrab
+      # pipeline end to end, not that the captured pixels are interesting.
+      - name: Functional smoke test — gdigrab actually captures a real desktop
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          ./ffmpeg.exe -y -hide_banner -loglevel warning \
+            -f gdigrab -framerate 2 -offset_x 0 -offset_y 0 -video_size 320x240 -draw_mouse 0 -i desktop \
+            -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -t 1 -f null -
 
       # x264 turned out to only be available as a shared DLL in MSYS2 (see
       # the header comment) — an earlier run's ffmpeg.exe, copied out alone,
@@ -251,6 +298,97 @@ jobs:
           echo "---- dist/ contents ----"
           ls -la dist/
 
+      # The other half of shipping a GPL binary: the license text, and a record
+      # of what was built from where. Both land in dist/ so they travel WITH the
+      # binaries — client/windows/CMakeLists.txt copies third_party/ffmpeg/bin/
+      # wholesale into the app, and setup.iss ships that whole tree, so a license
+      # placed here reaches every competition machine automatically, with nothing
+      # for a human to remember at delivery time.
+      #
+      # Everything below is machine-read rather than hand-written: the ffmpeg
+      # commit from git rev-parse (see the clone step), the configure line from
+      # the binary itself, and each DLL's owning package + declared license from
+      # pacman's own metadata (-Qo, then -Qi). A hand-maintained NOTICE file would
+      # silently rot the first time MSYS2 bumped a package; this one cannot.
+      - name: Record provenance + licenses into dist/ (GPL corresponding source)
+        working-directory: ${{ github.workspace }}/ffmpeg-src
+        run: |
+          set -e
+          # ffmpeg's own tree carries the license text — no need to fetch it.
+          cp COPYING.GPLv2 dist/COPYING.GPLv2.txt
+
+          {
+            echo "FFmpeg / x264 — 二进制来源与许可说明"
+            echo "Corresponding-source record for the binaries in this directory"
+            echo "============================================================================="
+            echo
+            echo "本文件由 .github/workflows/build-minimal-ffmpeg.yml 构建时自动生成 —— 不要手改。"
+            echo "它记录本目录下每个二进制「从哪份源码、用什么配置构建出来」。GPL 要求分发二进制"
+            echo "时能提供「对应源码」，而「对应」指的是构建出这一个 exe 的确切版本 —— 所以这里"
+            echo "记的是 commit 与包版本，不是分支名。"
+            echo
+            echo "Auto-generated at build time — do not edit by hand."
+            echo
+            echo "  构建于 / Built : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "  由 / By        : ${{ github.repository }} run ${{ github.run_id }}"
+            echo
+            echo "-----------------------------------------------------------------------------"
+            echo "ffmpeg.exe — GPL version 2 or later（许可全文见 COPYING.GPLv2.txt）"
+            echo "-----------------------------------------------------------------------------"
+            echo "  是 GPLv2+ 而不是 LGPL，因为下面的 configure 带了 --enable-gpl 与 --enable-libx264。"
+            echo
+            echo "  上游 / Upstream    : https://git.ffmpeg.org/ffmpeg.git"
+            echo "  Commit             : ${{ steps.ffsrc.outputs.sha }}"
+            echo "  分支 / Ref         : ${{ inputs.ffmpeg_ref }}    ← 会移动，不足以标识源码"
+            echo "  工具链 / Toolchain : $(gcc --version | head -n1)"
+            echo
+            echo "  构建配置 / configure（同样内嵌在二进制里，可用 ffmpeg.exe -buildconf 核对）："
+            ./ffmpeg.exe -hide_banner -buildconf 2>/dev/null | sed 's/^/  /'
+            echo
+            echo "-----------------------------------------------------------------------------"
+            echo "随附的 DLL / Bundled DLLs"
+            echo "-----------------------------------------------------------------------------"
+            echo "  这些不是 MAD 挑的依赖，而是 ffmpeg.exe 在 mingw64 下的链接依赖，由本 workflow"
+            echo "  的 ldd 步骤自动发现（少一个 ffmpeg.exe 就起不来）。属主包与许可字段由 pacman"
+            echo "  -Qo / -Qi 读出，非人工抄写。其中 libx264 与 ffmpeg.exe 同为 GPLv2+。"
+            echo
+            printf '  %-22s %-44s %s\n' 'DLL' '属主包 / Owning package' '包声明的许可 / License'
+            printf '  %-22s %-44s %s\n' '----------------------' '--------------------------------------------' '----------------------'
+            for dll in dist/*.dll; do
+              base=$(basename "$dll")
+              owner=$(pacman -Qo "/mingw64/bin/$base" 2>/dev/null | sed 's/^.* is owned by //') || owner=''
+              [ -n "$owner" ] || owner='(unknown)'
+              pkg=$(echo "$owner" | awk '{print $1}')
+              lic=$(pacman -Qi "$pkg" 2>/dev/null | awk -F'[ ]*:[ ]*' '/^Licenses/ {print $2; exit}') || lic=''
+              [ -n "$lic" ] || lic='(unknown)'
+              printf '  %-22s %-44s %s\n' "$base" "$owner" "$lic"
+            done
+            echo
+            echo "  上游 / Upstream : https://repo.msys2.org/mingw/mingw64/   (MSYS2 mingw64 仓库)"
+            echo "  x264 上游       : https://code.videolan.org/videolan/x264"
+            echo
+            echo "============================================================================="
+            echo "如何获取源码 / How to obtain the source"
+            echo "============================================================================="
+            echo "上面每一项都给出了上游与确切版本，可自行取得。若需由交付方直接提供一份对应源码"
+            echo "的副本，见安装目录下的 THIRD-PARTY-NOTICES.txt（其中载明书面提供承诺与联系方式）。"
+            echo
+            echo "============================================================================="
+            echo "MAD 自身不受上述许可影响 / MAD itself is not covered by the above"
+            echo "============================================================================="
+            echo "MAD 只是把 ffmpeg.exe 当作独立进程启动、通过命令行与之通信（拼命令行的是"
+            echo "client/recorder-helper/capture.go），不链接、不共享地址空间。这种 arm's-length"
+            echo "关系不使 timer.exe 成为 GPL 意义上的衍生作品。只有本目录下的文件受上述许可约束。"
+            echo
+            echo "MAD execs ffmpeg.exe as a separate process, communicating over a command line"
+            echo "only — no linking, no shared address space. That arm's-length arrangement does"
+            echo "not make timer.exe a derivative work under the GPL. Only the files in this"
+            echo "directory are subject to the licenses recorded above."
+          } > dist/SOURCES.txt
+
+          echo "---- dist/SOURCES.txt ----"
+          cat dist/SOURCES.txt
+
       # The real test: does this run with ONLY dist/'s own files and the
       # stock Windows system directories on PATH — i.e. exactly what a bare
       # competition machine that's never had MSYS2/mingw64 installed looks
@@ -268,6 +406,9 @@ jobs:
           ./ffmpeg.exe -y -hide_banner -loglevel warning \
             -f lavfi -i "color=size=64x64:rate=2:duration=1" \
             -c:v libx264 -preset ultrafast -f null -
+          ./ffmpeg.exe -y -hide_banner -loglevel warning \
+            -f gdigrab -framerate 2 -offset_x 0 -offset_y 0 -video_size 320x240 -draw_mouse 0 -i desktop \
+            -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -t 1 -f null -
 
       # client/recorder-helper/capture.go writes every segment with
       # -segment_format_options "movflags=+frag_keyframe+empty_moov+
@@ -308,16 +449,35 @@ jobs:
       # impossible to act on. Every stage below announces itself and reports
       # its own exit code, so a failure here says which stage broke and why
       # instead of just "exit 1".
+      # NOTE: the encodes below write into a scratch directory OUTSIDE dist/,
+      # and never into dist/ itself. An earlier version ran them straight in
+      # dist/ and its two .mp4 test files were swept into the uploaded
+      # artifact and the GitHub Release — which client/third_party/ffmpeg's
+      # README tells you to copy wholesale into bin/, so the junk would have
+      # been vendored into the client. dist/ must contain the shipped binary
+      # set and nothing else.
       - name: Functional smoke test — fragmented-MP4 durability flags actually take effect
         run: |
           set -x
-          cd ffmpeg-src/dist || { echo "FAIL: cannot cd to ffmpeg-src/dist"; exit 1; }
+          FFDIST="$(pwd)/ffmpeg-src/dist"
+          if [ ! -x "$FFDIST/ffmpeg.exe" ]; then
+            echo "FAIL: no ffmpeg.exe in $FFDIST"
+            exit 1
+          fi
+          SCRATCH="$(pwd)/fragcheck"
+          rm -rf "$SCRATCH"
+          mkdir -p "$SCRATCH"
+          cd "$SCRATCH"
           pwd
-          ls -la
+          # ffmpeg.exe is invoked by absolute path but still needs its own
+          # non-system DLLs (libx264 etc, see the bundling step above), which
+          # live next to it in dist/ — put that on PATH so it resolves them
+          # from outside its own directory.
+          export PATH="$FFDIST:$PATH"
           FRAG="movflags=+frag_keyframe+empty_moov+default_base_moof:frag_duration=1000000:flush_packets=1"
 
           echo "=== stage 1: encode WITH segment_format_options ==="
-          ./ffmpeg.exe -y -hide_banner -loglevel verbose \
+          "$FFDIST/ffmpeg.exe" -y -hide_banner -loglevel verbose \
             -f lavfi -i "color=size=64x64:rate=30" \
             -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
             -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
@@ -331,7 +491,7 @@ jobs:
           fi
 
           echo "=== stage 2: encode WITHOUT them (negative control) ==="
-          ./ffmpeg.exe -y -hide_banner -loglevel verbose \
+          "$FFDIST/ffmpeg.exe" -y -hide_banner -loglevel verbose \
             -f lavfi -i "color=size=64x64:rate=30" \
             -vf "format=yuv420p,fps=2" -c:v libx264 -preset ultrafast -tune zerolatency \
             -g 40 -keyint_min 40 -sc_threshold 0 -t 4 \
@@ -389,6 +549,56 @@ jobs:
           fi
           echo "OK: fragmented-MP4 durability flags confirmed in effect, and distinguishable from a plain encode"
 
+      # dist/ is copied wholesale into client/third_party/ffmpeg/bin (its
+      # README says to take every file, never cherry-pick — the DLL set is
+      # discovered by the ldd step and can shift between versions). That
+      # instruction is only safe if dist/ contains the binary set and
+      # nothing else, so assert it rather than trust it: a previous run of
+      # this workflow leaked two .mp4 files from the smoke test above into
+      # the published Release, which would have been vendored straight into
+      # the client by anyone following the README.
+      # The allowlist now includes the two licensing files the step above writes.
+      # Note the check runs in both directions: unexpected files must not ship
+      # (the .mp4 leak), and the licensing files must BE there. That second half
+      # matters more than it looks — if the generating step ever breaks quietly,
+      # the result is a GPL binary shipping to every competition machine with no
+      # license text and no source record, which looks exactly like a normal
+      # successful build right up until someone asks for the source.
+      - name: Verify dist/ contains exactly the shipped set
+        working-directory: ${{ github.workspace }}/ffmpeg-src/dist
+        run: |
+          echo "---- dist/ contents ----"
+          ls -la
+          fail=0
+          for f in *; do
+            case "$f" in
+              ffmpeg.exe|*.dll|COPYING.GPLv2.txt|SOURCES.txt) ;;
+              *)
+                echo "FAIL: unexpected file in dist/: $f (only ffmpeg.exe, *.dll, and the two licensing files may ship)"
+                fail=1
+                ;;
+            esac
+          done
+          for required in ffmpeg.exe COPYING.GPLv2.txt SOURCES.txt; do
+            if [ ! -s "$required" ]; then
+              echo "FAIL: dist/$required missing or empty"
+              fail=1
+            fi
+          done
+          # Cheap assertion that SOURCES.txt actually got the commit substituted
+          # rather than an empty string from a mis-wired step output — an empty
+          # "Commit :" line would be worse than useless, since it reads as a
+          # record while identifying nothing.
+          if ! grep -qE '^  Commit +: [0-9a-f]{40}$' SOURCES.txt; then
+            echo "FAIL: SOURCES.txt has no resolved 40-char ffmpeg commit — the corresponding-source record would identify nothing"
+            grep -n 'Commit' SOURCES.txt || true
+            fail=1
+          fi
+          if [ "$fail" -eq 1 ]; then
+            exit 1
+          fi
+          echo "OK: dist/ contains ffmpeg.exe, its DLLs, and the licensing files"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-minimal-win64
@@ -424,13 +634,28 @@ jobs:
           body: |
             Auto-built by `.github/workflows/build-minimal-ffmpeg.yml`.
             Trimmed ffmpeg.exe for `client/recorder-helper` — only libx264 +
-            h264_nvenc, ddagrab/hwdownload/format/fps/scale filters, mp4/segment
-            muxing. No h264_qsv or h264_amf yet (see the workflow file's header
-            comment). **Download every file in this release, not just
-            ffmpeg.exe** — x264 is a shared DLL, bundled alongside it in the
-            same zip/asset list. Replaces this release's assets each time the
-            workflow runs.
+            h264_nvenc, ddagrab + gdigrab (GPU DXGI capture on a single
+            monitor, GDI whole-desktop fallback everywhere else — see
+            docs/现场测试问题修复方案.md §5), hwdownload/format/fps/scale
+            filters, mp4/segment muxing. No h264_qsv or h264_amf yet (see the
+            workflow file's header comment). **Download every file in this
+            release, not just ffmpeg.exe** — x264 is a shared DLL, and
+            `COPYING.GPLv2.txt` /
+            `SOURCES.txt` are the licensing files that must ship alongside the
+            binary (see below). Copy the whole set into
+            `client/third_party/ffmpeg/bin/` and commit it. Replaces this
+            release's assets each time the workflow runs.
 
-            - ffmpeg ref: `${{ inputs.ffmpeg_ref }}`
-            - built from commit: ${{ github.sha }}
+            **ffmpeg commit: `${{ steps.ffsrc.outputs.sha }}`** — this, not the
+            ref, is what identifies the corresponding source for these binaries.
+            `ffmpeg.exe` and `libx264-*.dll` are GPLv2-or-later (this build sets
+            `--enable-gpl --enable-libx264`), so distributing them in the MAD
+            installer obliges us to be able to produce the source for this exact
+            revision. `SOURCES.txt` in the asset list records it, along with each
+            DLL's owning MSYS2 package and declared license, read from pacman at
+            build time.
+
+            - ffmpeg ref: `${{ inputs.ffmpeg_ref }}` (a moving branch — recorded
+              only for reference)
+            - built from MAD commit: ${{ github.sha }}
           files: ffmpeg-src/dist/*
