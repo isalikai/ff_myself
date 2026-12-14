@@ -233,7 +233,8 @@ jobs:
         run: |
           set -e
           cd ffmpeg-src/dist
-          export PATH="/c/Windows/System32:/c/Windows"\n          ./ffmpeg.exe -version
+          export PATH="/c/Windows/System32:/c/Windows"
+          ./ffmpeg.exe -version
           ./ffmpeg.exe -y -hide_banner -loglevel warning \
             -f lavfi -i "color=size=64x64:rate=2:duration=1" \
             -c:v libx264 -preset ultrafast -f null -
