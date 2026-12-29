@@ -27,37 +27,37 @@ jobs:
     steps:
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
             git
             make
             diffutils
             pkg-config
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-nasm
-            mingw-w64-x86_64-x264
-            mingw-w64-x86_64-amf-headers
-            mingw-w64-x86_64-libvpl
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-libx264
+            mingw-w64-ucrt-x86_64-amf-headers
+            mingw-w64-ucrt-x86_64-libvpl
 
       - name: Verify Intel VPL dispatcher and AMD AMF development headers
         run: |
           set -e
-          pacman -Q mingw-w64-x86_64-libvpl
+          pacman -Q mingw-w64-ucrt-x86_64-libvpl
           pkg-config --atleast-version=2.6 vpl
-          pkg-config --modversion vpl
-          test -s /mingw64/bin/libvpl-2.dll
-          test -s /mingw64/share/licenses/libvpl/LICENSE
-          pacman -Q mingw-w64-x86_64-amf-headers
-          test -s /mingw64/include/AMF/core/Version.h
-          test -s /mingw64/include/AMF/components/VideoEncoderVCE.h
+          pkg-config --modversion vpl x264
+          test -s /ucrt64/bin/libvpl-2.dll
+          test -s /ucrt64/share/licenses/libvpl/LICENSE
+          pacman -Q mingw-w64-ucrt-x86_64-amf-headers
+          test -s /ucrt64/include/AMF/core/Version.h
+          test -s /ucrt64/include/AMF/components/VideoEncoderVCE.h
 
       - name: Install nv-codec-headers
         run: |
           set -e
           git clone --depth 1 https://github.com/FFmpeg/nv-codec-headers.git
           cd nv-codec-headers
-          make install PREFIX=/mingw64
+          make install PREFIX=/ucrt64
 
       - name: Clone FFmpeg source
         id: ffsrc
@@ -174,7 +174,7 @@ jobs:
           done
           # A missing dispatcher breaks process startup even for CPU encoding.
           test -s dist/libvpl-2.dll
-          cp /mingw64/share/licenses/libvpl/LICENSE dist/LICENSE.libvpl.txt
+          cp /ucrt64/share/licenses/libvpl/LICENSE dist/LICENSE.libvpl.txt
           echo "---- dist/ contents ----"
           ls -la dist/
 
@@ -208,8 +208,8 @@ jobs:
             echo "  Commit             : ${{ steps.ffsrc.outputs.sha }}"
             echo "  分支 / Ref         : $FFMPEG_REF    ← 会移动，不足以标识源码"
             echo "  Workflow commit    : $GITHUB_SHA"
-            echo "  Intel VPL         : $(pacman -Q mingw-w64-x86_64-libvpl)"
-            echo "  AMF headers        : $(pacman -Q mingw-w64-x86_64-amf-headers)"
+            echo "  Intel VPL         : $(pacman -Q mingw-w64-ucrt-x86_64-libvpl)"
+            echo "  AMF headers        : $(pacman -Q mingw-w64-ucrt-x86_64-amf-headers)"
             echo "  NV codec headers   : $(git -C ../nv-codec-headers rev-parse HEAD)"
             echo "  工具链 / Toolchain : $(gcc --version | head -n1)"
             echo
@@ -219,7 +219,7 @@ jobs:
             echo "-----------------------------------------------------------------------------"
             echo "随附的 DLL / Bundled DLLs"
             echo "-----------------------------------------------------------------------------"
-            echo "  以下是 ffmpeg.exe 在 mingw64 下的链接依赖，由本 workflow"
+            echo "  以下是 ffmpeg.exe 在 ucrt64 下的链接依赖，由本 workflow"
             echo "  的 ldd 步骤自动发现（少一个 ffmpeg.exe 就起不来）。属主包与许可字段由 pacman"
             echo "  -Qo / -Qi 读出，非人工抄写。其中 libx264 与 ffmpeg.exe 同为 GPLv2+。"
             echo
@@ -227,7 +227,7 @@ jobs:
             printf '  %-22s %-44s %s\n' '----------------------' '--------------------------------------------' '----------------------'
             for dll in dist/*.dll; do
               base=$(basename "$dll")
-              owner=$(pacman -Qo "/mingw64/bin/$base" 2>/dev/null | sed 's/^.* is owned by //') || owner=''
+              owner=$(pacman -Qo "/ucrt64/bin/$base" 2>/dev/null | sed 's/^.* is owned by //') || owner=''
               [ -n "$owner" ] || owner='(unknown)'
               pkg=$(echo "$owner" | awk '{print $1}')
               lic=$(pacman -Qi "$pkg" 2>/dev/null | awk '/^Licenses/ {sub(/^[^:]+: +/, ""); print; exit}') || lic=''
@@ -235,14 +235,14 @@ jobs:
               printf '  %-22s %-44s %s\n' "$base" "$owner" "$lic"
             done
             echo
-            echo "  上游 / Upstream : https://repo.msys2.org/mingw/mingw64/   (MSYS2 mingw64 仓库)"
+            echo "  上游 / Upstream : https://repo.msys2.org/mingw/ucrt64/   (MSYS2 ucrt64 仓库)"
             echo "  x264 上游       : https://code.videolan.org/videolan/x264"
             echo "  AMF headers    : https://github.com/GPUOpen-LibrariesAndSDKs/AMF"
             echo "  Intel VPL      : https://github.com/intel/libvpl (see LICENSE.libvpl.txt)"
             echo "  NVIDIA headers : https://github.com/FFmpeg/nv-codec-headers"
           } > dist/SOURCES.txt
 
-      - name: Smoke-test dist/ standalone (no MSYS2/mingw64 on PATH)
+      - name: Smoke-test dist/ standalone (no MSYS2/ucrt64 on PATH)
         run: |
           set -e
           cd ffmpeg-src/dist

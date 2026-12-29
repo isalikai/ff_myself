@@ -22,6 +22,6 @@
 .\ffmpeg.exe -hide_banner -f lavfi -i "color=size=1920x1080:rate=2" -frames:v 4 -c:v h264_nvenc -preset p1 -tune ll -f null -
 ```
 
-硬件编码还受驱动、显卡型号和输出尺寸限制。硬编不可用时调用方可选 `libx264`。Intel QSV 使用 [Intel VPL 调度库](https://github.com/intel/libvpl)。[MSYS2 的 libvpl 包](https://packages.msys2.org/packages/mingw-w64-x86_64-libvpl) 提供 `libvpl-2.dll`，应随整包保留。工位还需要匹配的 Intel 显卡及驱动运行时。
+硬件编码还受驱动、显卡型号和输出尺寸限制。硬编不可用时调用方可选 `libx264`。Intel QSV 使用 [Intel VPL 调度库](https://github.com/intel/libvpl)。[MSYS2 UCRT64 的 libvpl 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-libvpl) 提供 `libvpl-2.dll`，应随整包保留。工位还需要匹配的 Intel 显卡及驱动运行时。
 
 工作流在移除 MSYS2 搜索路径后检查 QSV 注册和 NV12 输入能力，并通过 libx264 验证实际格式转换。请根据上述 QSV 命令的退出码、输出帧数以及正式录制结果判断实机支持。
