@@ -38,10 +38,16 @@ jobs:
             mingw-w64-x86_64-nasm
             mingw-w64-x86_64-x264
             mingw-w64-x86_64-amf-headers
+            mingw-w64-x86_64-libvpl
 
-      - name: Verify AMD AMF development headers
+      - name: Verify Intel VPL dispatcher and AMD AMF development headers
         run: |
           set -e
+          pacman -Q mingw-w64-x86_64-libvpl
+          pkg-config --atleast-version=2.6 vpl
+          pkg-config --modversion vpl
+          test -s /mingw64/bin/libvpl-2.dll
+          test -s /mingw64/share/licenses/libvpl/LICENSE
           pacman -Q mingw-w64-x86_64-amf-headers
           test -s /mingw64/include/AMF/core/Version.h
           test -s /mingw64/include/AMF/components/VideoEncoderVCE.h
@@ -76,9 +82,9 @@ jobs:
             --enable-static --disable-shared \
             --enable-avfilter \
             --enable-d3d11va --enable-dxva2 \
-            --enable-ffnvcodec --enable-nvenc --enable-amf \
+            --enable-ffnvcodec --enable-nvenc --enable-amf --enable-libvpl \
             --enable-libx264 \
-            --enable-encoder=libx264,h264_nvenc,h264_amf \
+            --enable-encoder=libx264,h264_nvenc,h264_qsv,h264_amf \
             --enable-demuxer=rawvideo \
             --enable-decoder=wrapped_avframe,rawvideo \
             --enable-muxer=mp4,mov,segment,null \
@@ -118,6 +124,8 @@ jobs:
           }
           check "libx264 encoder"   bash -c './ffmpeg.exe -hide_banner -encoders | grep -q "libx264"'
           check "h264_nvenc encoder" bash -c './ffmpeg.exe -hide_banner -encoders | grep -q "h264_nvenc"'
+          check "h264_qsv encoder" bash -c './ffmpeg.exe -hide_banner -encoders | grep -qw "h264_qsv"'
+          check "h264_qsv NV12 input" bash -c './ffmpeg.exe -hide_banner -h encoder=h264_qsv 2>&1 | grep -qw "nv12"'
           check "h264_amf encoder" bash -c './ffmpeg.exe -hide_banner -encoders | grep -qw "h264_amf"'
           check "mp4 muxer"         bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " mp4 "'
           check "segment muxer"     bash -c './ffmpeg.exe -hide_banner -muxers | grep -q " segment "'
@@ -164,6 +172,9 @@ jobs:
               cp -n "$dllpath" dist/
             fi
           done
+          # A missing dispatcher breaks process startup even for CPU encoding.
+          test -s dist/libvpl-2.dll
+          cp /mingw64/share/licenses/libvpl/LICENSE dist/LICENSE.libvpl.txt
           echo "---- dist/ contents ----"
           ls -la dist/
 
@@ -197,6 +208,7 @@ jobs:
             echo "  Commit             : ${{ steps.ffsrc.outputs.sha }}"
             echo "  分支 / Ref         : $FFMPEG_REF    ← 会移动，不足以标识源码"
             echo "  Workflow commit    : $GITHUB_SHA"
+            echo "  Intel VPL         : $(pacman -Q mingw-w64-x86_64-libvpl)"
             echo "  AMF headers        : $(pacman -Q mingw-w64-x86_64-amf-headers)"
             echo "  NV codec headers   : $(git -C ../nv-codec-headers rev-parse HEAD)"
             echo "  工具链 / Toolchain : $(gcc --version | head -n1)"
@@ -226,6 +238,7 @@ jobs:
             echo "  上游 / Upstream : https://repo.msys2.org/mingw/mingw64/   (MSYS2 mingw64 仓库)"
             echo "  x264 上游       : https://code.videolan.org/videolan/x264"
             echo "  AMF headers    : https://github.com/GPUOpen-LibrariesAndSDKs/AMF"
+            echo "  Intel VPL      : https://github.com/intel/libvpl (see LICENSE.libvpl.txt)"
             echo "  NVIDIA headers : https://github.com/FFmpeg/nv-codec-headers"
           } > dist/SOURCES.txt
 
@@ -235,6 +248,15 @@ jobs:
           cd ffmpeg-src/dist
           export PATH="/c/Windows/System32:/c/Windows"
           ./ffmpeg.exe -version
+          # Hosted runners need no Intel GPU. Verify the standalone dispatcher,
+          # encoder registration and actual NV12 conversion independently.
+          qsv_help=$(./ffmpeg.exe -hide_banner -h encoder=h264_qsv 2>&1)
+          echo "$qsv_help"
+          [[ "$qsv_help" == *nv12* ]] || exit 1
+          ./ffmpeg.exe -hide_banner -loglevel error -stats_period 0.05 \
+            -f lavfi -i "color=size=1920x1080:rate=2" \
+            -vf "scale=1920:1080,format=nv12,fps=2" -frames:v 3 \
+            -c:v libx264 -preset ultrafast -f null -
           ./ffmpeg.exe -y -hide_banner -loglevel warning \
             -f lavfi -i "color=size=64x64:rate=2:duration=1" \
             -c:v libx264 -preset ultrafast -f null -
@@ -333,14 +355,14 @@ jobs:
           fail=0
           for f in *; do
             case "$f" in
-              ffmpeg.exe|*.dll|COPYING.GPLv2.txt|SOURCES.txt) ;;
+              ffmpeg.exe|*.dll|COPYING.GPLv2.txt|LICENSE.libvpl.txt|SOURCES.txt) ;;
               *)
-                echo "FAIL: unexpected file in dist/: $f (only ffmpeg.exe, *.dll, and the two licensing files may ship)"
+                echo "FAIL: unexpected file in dist/: $f (only ffmpeg.exe, *.dll, and licensing files may ship)"
                 fail=1
                 ;;
             esac
           done
-          for required in ffmpeg.exe COPYING.GPLv2.txt SOURCES.txt; do
+          for required in ffmpeg.exe libvpl-2.dll COPYING.GPLv2.txt LICENSE.libvpl.txt SOURCES.txt; do
             if [ ! -s "$required" ]; then
               echo "FAIL: dist/$required missing or empty"
               fail=1
@@ -387,7 +409,7 @@ jobs:
           tag_name: ffmpeg-minimal-win64
           name: FFmpeg for Windows x64
           body: |
-            H.264 via AMD AMF, NVIDIA NVENC or libx264.
+            H.264 via Intel QSV, AMD AMF, NVIDIA NVENC or libx264.
             Download all files together. See SOURCES.txt for the exact upstream
             revision, build configuration and DLL versions.
             Workflow run https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
